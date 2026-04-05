@@ -1,0 +1,25 @@
+FROM nvidia/cuda:12.9.1-devel-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    cmake \
+    curl \
+    git \
+    ninja-build \
+    pkg-config \
+    python3 \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace/llama.cpp
+
+# Build example:
+#   cmake -S . -B build-gym4-turboquant \
+#     -DGGML_CUDA=ON \
+#     -DGGML_CUDA_FA=ON \
+#     -DGGML_CUDA_FA_ALL_QUANTS=ON \
+#     -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build-gym4-turboquant --config Release -j"$(nproc)"
