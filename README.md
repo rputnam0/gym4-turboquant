@@ -54,6 +54,13 @@ llama-cli -hf ggml-org/gemma-3-1b-it-GGUF
 llama-server -hf ggml-org/gemma-3-1b-it-GGUF
 ```
 
+This fork also includes a pinned Gemma 4 TurboQuant workstation recipe in
+[docs/ops/gym4-turboquant.md](/Users/rexputnam/Documents/projects/gemma_4/gym4-turboquant-fork/docs/ops/gym4-turboquant.md),
+including build and dual-slot server launch helpers under
+[scripts/gym4-build-cuda.sh](/Users/rexputnam/Documents/projects/gemma_4/gym4-turboquant-fork/scripts/gym4-build-cuda.sh)
+and
+[scripts/gym4-run-dual-slot.sh](/Users/rexputnam/Documents/projects/gemma_4/gym4-turboquant-fork/scripts/gym4-run-dual-slot.sh).
+
 ## Description
 
 The main goal of `llama.cpp` is to enable LLM inference with minimal setup and state-of-the-art performance on a wide
