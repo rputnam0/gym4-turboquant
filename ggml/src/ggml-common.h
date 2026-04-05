@@ -114,6 +114,15 @@ typedef sycl::half2 ggml_half2;
 #define QI8_0 (QK8_0 / (4 * QR8_0))
 #define QR8_0 1
 
+#define QR_TURBO2_0 2
+#define QI_TURBO2_0 (QK_TURBO2 / (4 * QR_TURBO2_0))
+
+#define QR_TURBO3_0 2
+#define QI_TURBO3_0 (QK_TURBO3 / (4 * QR_TURBO3_0))
+
+#define QR_TURBO4_0 2
+#define QI_TURBO4_0 (QK_TURBO4 / (4 * QR_TURBO4_0))
+
 #define QI8_1 (QK8_1 / (4 * QR8_1))
 #define QR8_1 1
 
@@ -246,6 +255,30 @@ typedef struct {
     int8_t qs[QK8_1]; // quants
 } block_q8_1;
 static_assert(sizeof(block_q8_1) == 2*sizeof(ggml_half) + QK8_1, "wrong q8_1 block size/padding");
+
+#define QK_TURBO2 32
+#define QK_TURBO2_GROUP 128
+typedef struct {
+    ggml_half norm;
+    uint8_t qs[QK_TURBO2 / 4];
+} block_turbo2_0;
+static_assert(sizeof(block_turbo2_0) == sizeof(ggml_half) + QK_TURBO2 / 4, "wrong turbo2_0 block size/padding");
+
+#define QK_TURBO3 32
+#define QK_TURBO3_GROUP 128
+typedef struct {
+    ggml_half norm;
+    uint8_t qs[QK_TURBO3 / 4];
+    uint8_t signs[QK_TURBO3 / 8];
+} block_turbo3_0;
+static_assert(sizeof(block_turbo3_0) == sizeof(ggml_half) + QK_TURBO3 / 4 + QK_TURBO3 / 8, "wrong turbo3_0 block size/padding");
+
+#define QK_TURBO4 128
+typedef struct {
+    ggml_half norm;
+    uint8_t qs[QK_TURBO4 / 2];
+} block_turbo4_0;
+static_assert(sizeof(block_turbo4_0) == sizeof(ggml_half) + QK_TURBO4 / 2, "wrong turbo4_0 block size/padding");
 
 //
 // Ternary quantization

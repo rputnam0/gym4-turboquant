@@ -2,6 +2,7 @@
 
 #include "common.cuh"
 #include "convert.cuh"
+#include "turbo-quant-cuda.cuh"
 #include "vecdotq.cuh"
 
 #include <cstdint>
@@ -283,6 +284,173 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_q8_0(
         const float Q_d = Q_ds[k_KQ_0/nthreads].x;
 
         sum += vec_dot_q8_0_q8_1_impl<float, 1>(&v, &Q_q8[k_KQ_0/nthreads], K_q8_0[ib].d, Q_d);
+    }
+
+    return sum;
+}
+
+template<int D, int nthreads>
+static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_turbo2_0(
+    const char * __restrict__ K_c, const void * __restrict__ Q_v,
+    const int * __restrict__ Q_q8, const void * __restrict__ Q_ds_v) {
+
+    const block_turbo2_0 * K_t2 = (const block_turbo2_0 *) K_c;
+    GGML_UNUSED(Q_q8);
+    GGML_UNUSED(Q_ds_v);
+
+    constexpr int cpy_nb = ggml_cuda_get_max_cpy_bytes();
+    constexpr int cpy_ne = cpy_nb / 4;
+
+    float sum = 0.0f;
+    int prev_ib = -1;
+    float cn[4];
+
+#pragma unroll
+    for (int k_KQ_0 = 0; k_KQ_0 < D/2; k_KQ_0 += nthreads*cpy_ne) {
+        const int base_f2 = k_KQ_0 + (threadIdx.x % nthreads) * cpy_ne;
+        const int elem0 = base_f2 * 2;
+        const int ib = elem0 / QK_TURBO2;
+        const int j_start = elem0 % QK_TURBO2;
+
+        if (ib != prev_ib) {
+            const float norm = __half2float(K_t2[ib].norm);
+#pragma unroll
+            for (int c = 0; c < 4; ++c) {
+                cn[c] = d_turbo_centroids_2bit[c] * norm;
+            }
+            prev_ib = ib;
+        }
+
+        const uint8_t qs_lo = K_t2[ib].qs[j_start / 4];
+        const uint8_t qs_hi = K_t2[ib].qs[j_start / 4 + 1];
+
+#pragma unroll
+        for (int k_KQ_1 = 0; k_KQ_1 < cpy_ne; ++k_KQ_1) {
+            const int lj0 = 2*k_KQ_1;
+            const int lj1 = lj0 + 1;
+            const uint8_t qs_b0 = (lj0 < 4) ? qs_lo : qs_hi;
+            const uint8_t qs_b1 = (lj1 < 4) ? qs_lo : qs_hi;
+            const int idx0 = (qs_b0 >> ((lj0 % 4) * 2)) & 0x3;
+            const int idx1 = (qs_b1 >> ((lj1 % 4) * 2)) & 0x3;
+#ifdef V_DOT2_F32_F16_AVAILABLE
+            const float2 qf = __half22float2(((const half2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1]);
+#else
+            const float2 qf = ((const float2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1];
+#endif
+            sum += cn[idx0] * qf.x + cn[idx1] * qf.y;
+        }
+    }
+
+    return sum;
+}
+
+template<int D, int nthreads>
+static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_turbo3_0(
+    const char * __restrict__ K_c, const void * __restrict__ Q_v,
+    const int * __restrict__ Q_q8, const void * __restrict__ Q_ds_v) {
+
+    const block_turbo3_0 * K_t3 = (const block_turbo3_0 *) K_c;
+    GGML_UNUSED(Q_q8);
+    GGML_UNUSED(Q_ds_v);
+
+    constexpr int cpy_nb = ggml_cuda_get_max_cpy_bytes();
+    constexpr int cpy_ne = cpy_nb / 4;
+
+    float sum = 0.0f;
+    int prev_ib = -1;
+    float cn[8];
+
+#pragma unroll
+    for (int k_KQ_0 = 0; k_KQ_0 < D/2; k_KQ_0 += nthreads*cpy_ne) {
+        const int base_f2 = k_KQ_0 + (threadIdx.x % nthreads) * cpy_ne;
+        const int elem0 = base_f2 * 2;
+        const int ib = elem0 / QK_TURBO3;
+        const int j_start = elem0 % QK_TURBO3;
+
+        if (ib != prev_ib) {
+            const float norm = __half2float(K_t3[ib].norm);
+#pragma unroll
+            for (int c = 0; c < 8; ++c) {
+                cn[c] = d_turbo_centroids_3bit[c] * norm;
+            }
+            prev_ib = ib;
+        }
+
+        const uint8_t qs_lo = K_t3[ib].qs[j_start / 4];
+        const uint8_t qs_hi = K_t3[ib].qs[j_start / 4 + 1];
+        const uint8_t signs = K_t3[ib].signs[j_start / 8];
+
+#pragma unroll
+        for (int k_KQ_1 = 0; k_KQ_1 < cpy_ne; ++k_KQ_1) {
+            const int lj0 = 2*k_KQ_1;
+            const int lj1 = lj0 + 1;
+
+            const uint8_t qs_b0 = (lj0 < 4) ? qs_lo : qs_hi;
+            const uint8_t qs_b1 = (lj1 < 4) ? qs_lo : qs_hi;
+            const uint8_t low20 = (qs_b0 >> ((lj0 % 4) * 2)) & 0x3;
+            const uint8_t low21 = (qs_b1 >> ((lj1 % 4) * 2)) & 0x3;
+            const uint8_t hi10 = (signs >> lj0) & 0x1;
+            const uint8_t hi11 = (signs >> lj1) & 0x1;
+            const int idx0 = low20 | (hi10 << 2);
+            const int idx1 = low21 | (hi11 << 2);
+#ifdef V_DOT2_F32_F16_AVAILABLE
+            const float2 qf = __half22float2(((const half2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1]);
+#else
+            const float2 qf = ((const float2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1];
+#endif
+            sum += cn[idx0] * qf.x + cn[idx1] * qf.y;
+        }
+    }
+
+    return sum;
+}
+
+template<int D, int nthreads>
+static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_turbo4_0(
+    const char * __restrict__ K_c, const void * __restrict__ Q_v,
+    const int * __restrict__ Q_q8, const void * __restrict__ Q_ds_v) {
+
+    const block_turbo4_0 * K_t4 = (const block_turbo4_0 *) K_c;
+    GGML_UNUSED(Q_q8);
+    GGML_UNUSED(Q_ds_v);
+
+    constexpr int cpy_nb = ggml_cuda_get_max_cpy_bytes();
+    constexpr int cpy_ne = cpy_nb / 4;
+
+    float sum = 0.0f;
+    int prev_ib = -1;
+    float cn[16];
+
+#pragma unroll
+    for (int k_KQ_0 = 0; k_KQ_0 < D/2; k_KQ_0 += nthreads*cpy_ne) {
+        const int base_f2 = k_KQ_0 + (threadIdx.x % nthreads) * cpy_ne;
+        const int elem0 = base_f2 * 2;
+        const int ib = elem0 / QK_TURBO4;
+        const int j_start = elem0 % QK_TURBO4;
+
+        if (ib != prev_ib) {
+            const float norm = __half2float(K_t4[ib].norm);
+#pragma unroll
+            for (int c = 0; c < 16; ++c) {
+                cn[c] = d_turbo_centroids_4bit[c] * norm;
+            }
+            prev_ib = ib;
+        }
+
+#pragma unroll
+        for (int k_KQ_1 = 0; k_KQ_1 < cpy_ne; ++k_KQ_1) {
+            const int j0 = j_start + 2*k_KQ_1;
+            const uint8_t byte0 = K_t4[ib].qs[j0 / 2];
+            const uint8_t byte1 = K_t4[ib].qs[(j0 + 1) / 2];
+            const uint8_t idx0 = (j0 & 1) ? (byte0 >> 4) : (byte0 & 0xF);
+            const uint8_t idx1 = ((j0 + 1) & 1) ? (byte1 >> 4) : (byte1 & 0xF);
+#ifdef V_DOT2_F32_F16_AVAILABLE
+            const float2 qf = __half22float2(((const half2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1]);
+#else
+            const float2 qf = ((const float2 *) Q_v)[k_KQ_0/nthreads + k_KQ_1];
+#endif
+            sum += cn[idx0] * qf.x + cn[idx1] * qf.y;
+        }
     }
 
     return sum;
@@ -577,6 +745,106 @@ static __device__ __forceinline__ void dequantize_V_q8_0(const void * __restrict
     }
 }
 
+template <typename T, int ne>
+static __device__ __forceinline__ void dequantize_V_turbo2_0(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
+    const block_turbo2_0 * x = (const block_turbo2_0 *) vx;
+    const int64_t ib = i0 / QK_TURBO2;
+    const int j0 = (int) (i0 % QK_TURBO2);
+    const float norm = __half2float(x[ib].norm);
+
+    static_assert(ne == 2 || ne == 4 || ne == 8, "bad ne");
+    float vals[ne];
+
+#pragma unroll
+    for (int l = 0; l < ne; ++l) {
+        const int j = j0 + l;
+        const uint8_t idx = (x[ib].qs[j / 4] >> ((j % 4) * 2)) & 0x3;
+        vals[l] = d_turbo_centroids_2bit[idx] * norm;
+    }
+
+#ifdef FP16_AVAILABLE
+    if constexpr (std::is_same_v<T, half>) {
+        for (int l0 = 0; l0 < ne; l0 += 2) {
+            ((half2 *) dst)[l0/2] = make_half2(__float2half(vals[l0]), __float2half(vals[l0 + 1]));
+        }
+    } else
+#endif
+    if constexpr (std::is_same_v<T, float>) {
+        for (int l = 0; l < ne; ++l) {
+            ((float *) dst)[l] = vals[l];
+        }
+    } else {
+        static_assert(std::is_same_v<T, void>, "bad type");
+    }
+}
+
+template <typename T, int ne>
+static __device__ __forceinline__ void dequantize_V_turbo3_0(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
+    const block_turbo3_0 * x = (const block_turbo3_0 *) vx;
+    const int64_t ib = i0 / QK_TURBO3;
+    const int j0 = (int) (i0 % QK_TURBO3);
+    const float norm = __half2float(x[ib].norm);
+
+    static_assert(ne == 2 || ne == 4 || ne == 8, "bad ne");
+    float vals[ne];
+
+#pragma unroll
+    for (int l = 0; l < ne; ++l) {
+        const int j = j0 + l;
+        const uint8_t low2 = (x[ib].qs[j / 4] >> ((j % 4) * 2)) & 0x3;
+        const uint8_t hi1 = (x[ib].signs[j / 8] >> (j % 8)) & 0x1;
+        vals[l] = d_turbo_centroids_3bit[low2 | (hi1 << 2)] * norm;
+    }
+
+#ifdef FP16_AVAILABLE
+    if constexpr (std::is_same_v<T, half>) {
+        for (int l0 = 0; l0 < ne; l0 += 2) {
+            ((half2 *) dst)[l0/2] = make_half2(__float2half(vals[l0]), __float2half(vals[l0 + 1]));
+        }
+    } else
+#endif
+    if constexpr (std::is_same_v<T, float>) {
+        for (int l = 0; l < ne; ++l) {
+            ((float *) dst)[l] = vals[l];
+        }
+    } else {
+        static_assert(std::is_same_v<T, void>, "bad type");
+    }
+}
+
+template <typename T, int ne>
+static __device__ __forceinline__ void dequantize_V_turbo4_0(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
+    const block_turbo4_0 * x = (const block_turbo4_0 *) vx;
+    const int64_t ib = i0 / QK_TURBO4;
+    const int j0 = (int) (i0 % QK_TURBO4);
+    const float norm = __half2float(x[ib].norm);
+
+    static_assert(ne == 2 || ne == 4 || ne == 8, "bad ne");
+    float vals[ne];
+
+#pragma unroll
+    for (int l = 0; l < ne; ++l) {
+        const int j = j0 + l;
+        const uint8_t idx = (j & 1) ? (x[ib].qs[j / 2] >> 4) : (x[ib].qs[j / 2] & 0xF);
+        vals[l] = d_turbo_centroids_4bit[idx] * norm;
+    }
+
+#ifdef FP16_AVAILABLE
+    if constexpr (std::is_same_v<T, half>) {
+        for (int l0 = 0; l0 < ne; l0 += 2) {
+            ((half2 *) dst)[l0/2] = make_half2(__float2half(vals[l0]), __float2half(vals[l0 + 1]));
+        }
+    } else
+#endif
+    if constexpr (std::is_same_v<T, float>) {
+        for (int l = 0; l < ne; ++l) {
+            ((float *) dst)[l] = vals[l];
+        }
+    } else {
+        static_assert(std::is_same_v<T, void>, "bad type");
+    }
+}
+
 template <ggml_type type_K, int D, int nthreads>
 constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
     if constexpr (type_K == GGML_TYPE_F16) {
@@ -591,6 +859,12 @@ constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
         return vec_dot_fattn_vec_KQ_q5_1<D, nthreads>;
     } else if constexpr (type_K == GGML_TYPE_Q8_0) {
         return vec_dot_fattn_vec_KQ_q8_0<D, nthreads>;
+    } else if constexpr (type_K == GGML_TYPE_TURBO2_0) {
+        return vec_dot_fattn_vec_KQ_turbo2_0<D, nthreads>;
+    } else if constexpr (type_K == GGML_TYPE_TURBO3_0) {
+        return vec_dot_fattn_vec_KQ_turbo3_0<D, nthreads>;
+    } else if constexpr (type_K == GGML_TYPE_TURBO4_0) {
+        return vec_dot_fattn_vec_KQ_turbo4_0<D, nthreads>;
     } else if constexpr (type_K == GGML_TYPE_BF16) {
         return vec_dot_fattn_vec_KQ_bf16<D, nthreads>;
     } else {
@@ -613,6 +887,12 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
         return dequantize_V_q5_1<T, ne>;
     } else if constexpr (type_V == GGML_TYPE_Q8_0) {
         return dequantize_V_q8_0<T, ne>;
+    } else if constexpr (type_V == GGML_TYPE_TURBO2_0) {
+        return dequantize_V_turbo2_0<T, ne>;
+    } else if constexpr (type_V == GGML_TYPE_TURBO3_0) {
+        return dequantize_V_turbo3_0<T, ne>;
+    } else if constexpr (type_V == GGML_TYPE_TURBO4_0) {
+        return dequantize_V_turbo4_0<T, ne>;
     } else if constexpr (type_V == GGML_TYPE_BF16) {
         return dequantize_V_bf16<float, ne>;
     } else {

@@ -72,6 +72,25 @@ static ggml_tensor * ggml_mul_mat_aux(
     return res;
 }
 
+static bool ggml_is_turboquant_type(enum ggml_type type) {
+    return type == GGML_TYPE_TURBO2_0 || type == GGML_TYPE_TURBO3_0 || type == GGML_TYPE_TURBO4_0;
+}
+
+static bool llama_all_kv_head_dims_multiple_of(const llama_hparams & hparams, const bool check_k, const uint32_t multiple) {
+    for (uint32_t il = 0; il < hparams.n_layer; ++il) {
+        if (!hparams.has_kv(il)) {
+            continue;
+        }
+
+        const uint32_t head_dim = check_k ? hparams.n_embd_head_k(il) : hparams.n_embd_head_v(il);
+        if (head_dim % multiple != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 //
 // llama_kv_cache
 //
@@ -274,17 +293,22 @@ llama_kv_cache::llama_kv_cache(
         LLAMA_LOG_WARN("%s: attention rotation force disabled (LLAMA_ATTN_ROT_DISABLE)\n", __func__);
     }
 
+    const bool turbo_k = ggml_is_turboquant_type(type_k);
+    const bool turbo_v = ggml_is_turboquant_type(type_v);
+    const bool turbo_k_rot_compatible = turbo_k && llama_all_kv_head_dims_multiple_of(hparams, true, 128);
+    const bool turbo_v_rot_compatible = turbo_v && llama_all_kv_head_dims_multiple_of(hparams, false, 128);
+
     attn_rot_k =
         !attn_rot_disable &&
         ggml_is_quantized(type_k) &&
-        !hparams.is_n_embd_k_gqa_variable() &&
-        hparams.n_embd_head_k() % 64 == 0;
+        ((turbo_k && turbo_k_rot_compatible) ||
+         (!turbo_k && !hparams.is_n_embd_k_gqa_variable() && hparams.n_embd_head_k() % 64 == 0));
 
     attn_rot_v =
         !attn_rot_disable &&
         ggml_is_quantized(type_v) &&
-        !hparams.is_n_embd_v_gqa_variable() &&
-        hparams.n_embd_head_v() % 64 == 0;
+        ((turbo_v && turbo_v_rot_compatible) ||
+         (!turbo_v && !hparams.is_n_embd_v_gqa_variable() && hparams.n_embd_head_v() % 64 == 0));
 
     LLAMA_LOG_INFO("%s: attn_rot_k = %d\n", __func__, attn_rot_k);
     LLAMA_LOG_INFO("%s: attn_rot_v = %d\n", __func__, attn_rot_v);
@@ -1303,13 +1327,16 @@ ggml_tensor * llama_kv_cache::build_input_k_rot(ggml_context * ctx) const {
 
     if (attn_rot_k) {
         int nrot = 64;
-
-        // TODO: investigate if using the smallest rotation matrix is beneficial also for K (similar as for V)
-        // ref: https://github.com/ggml-org/llama.cpp/pull/21038#issuecomment-4141323088
-        do {
-            nrot *= 2;
-        } while (hparams.n_embd_head_k() % nrot == 0);
-        nrot /= 2;
+        if (ggml_is_turboquant_type(type_k())) {
+            nrot = 128;
+        } else {
+            // TODO: investigate if using the smallest rotation matrix is beneficial also for K (similar as for V)
+            // ref: https://github.com/ggml-org/llama.cpp/pull/21038#issuecomment-4141323088
+            do {
+                nrot *= 2;
+            } while (hparams.n_embd_head_k() % nrot == 0);
+            nrot /= 2;
+        }
 
         res = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nrot, nrot);
         ggml_set_input(res);
@@ -1323,7 +1350,7 @@ ggml_tensor * llama_kv_cache::build_input_v_rot(ggml_context * ctx) const {
     ggml_tensor * res = nullptr;
 
     if (attn_rot_v) {
-        int nrot = 64;
+        int nrot = ggml_is_turboquant_type(type_v()) ? 128 : 64;
         // using smaller rotation matrices for V seems beneficial
         // ref: https://github.com/ggml-org/llama.cpp/pull/21038#issuecomment-4146397570
         //do {
